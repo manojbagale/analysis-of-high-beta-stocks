@@ -32,3 +32,11 @@ def test_duplicate_price_session_rejected():
     raw = make_demo_prices(["IREN"], sessions=75)
     with pytest.raises(ValueError, match="Duplicate"):
         validate_prices(pd.concat([raw, raw.iloc[[0]]]))
+
+
+def test_missing_next_spy_session_is_not_a_one_day_target():
+    raw = make_demo_prices(["IREN"], sessions=85)
+    dates = sorted(raw.loc[raw.ticker.eq("IREN"), "date"].unique())
+    raw = raw[~(raw.ticker.eq("IREN") & raw.date.eq(dates[70]))]
+    panel = build_market_panel(raw, ["IREN"])
+    assert panel.loc[panel.date.eq(dates[69]), "next_abs_return"].isna().all()

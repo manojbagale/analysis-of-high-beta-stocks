@@ -21,8 +21,12 @@ def normalize_news(news: pd.DataFrame) -> pd.DataFrame:
     if not required.issubset(news.columns):
         raise ValueError(f"News must include {sorted(required)}")
     result = news.copy()
+    if result["published_at"].isna().any():
+        raise ValueError("News publication timestamps cannot be null")
+    if any(pd.Timestamp(value).tzinfo is None for value in result["published_at"]):
+        raise ValueError("News publication timestamps must include a timezone")
     result["published_at"] = pd.to_datetime(
-        result["published_at"], utc=True, errors="raise"
+        result["published_at"], utc=True, errors="raise", format="mixed"
     )
     if result["published_at"].isna().any():
         raise ValueError("News publication timestamps cannot be null")
@@ -99,6 +103,9 @@ def aggregate_news_to_sessions(news: pd.DataFrame, sessions: pd.DataFrame) -> pd
     if articles.empty:
         return _fill_news_features(cuts[["ticker", "date"]].copy())
 
+    # Do not assign old, pre-panel articles to the first observed session.
+    first_cut = cuts.groupby("ticker")["prediction_cutoff_utc"].min()
+    articles = articles[articles.published_at > articles.ticker.map(first_cut) - pd.Timedelta(days=1)]
     # merge_asof requires global ordering by the time key.
     mapped = pd.merge_asof(
         articles.sort_values("published_at"),

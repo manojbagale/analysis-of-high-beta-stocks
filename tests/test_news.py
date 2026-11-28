@@ -48,3 +48,10 @@ def test_finbert_probabilities_checked():
         scores_from_finbert_output([[
             {"label": "positive", "score": 0.8}
         ]])
+
+
+def test_reject_naive_publication_timestamp():
+    from high_beta_analysis.features.text import normalize_news
+    with pytest.raises(ValueError, match="timezone"):
+        normalize_news(pd.DataFrame({"ticker": ["IREN"], "headline": ["Test"],
+                                     "published_at": ["2026-10-22 15:30:00"]}))

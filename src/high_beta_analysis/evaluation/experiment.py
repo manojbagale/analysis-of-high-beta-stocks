@@ -28,7 +28,8 @@ def cfg_to_splitter(cfg: dict) -> dict:
 
 
 def run_experiments(panel: pd.DataFrame, settings: dict,
-                    *, include_text: bool = False) -> pd.DataFrame:
+                    *, include_text: bool = False, details: dict | None = None,
+                    text_tag: str = "market+finbert") -> pd.DataFrame:
     """Run a comparison without full-data feature transforms or target thresholds."""
     cfg = settings["evaluation"]
     splitter = WalkForward(**cfg_to_splitter(cfg))
@@ -47,10 +48,14 @@ def run_experiments(panel: pd.DataFrame, settings: dict,
     if data.empty:
         raise ValueError("No labeled stock-day observations")
     results = []
+    prediction_frames, threshold_rows = [], []
     fold_count = 0
+    ablation = text_tag if include_text else "market-only"
     for fold, (train_ix, test_ix) in enumerate(splitter.split(data), start=1):
         fold_count += 1
         train, test = data.iloc[train_ix].copy(), data.iloc[test_ix].copy()
+        if "target_date" in train:
+            train = train.loc[train["target_date"] < test["date"].min()]
         # Recent IPOs may first appear in a test block. A stock requires a
         # training-only return history before it can be evaluated in that fold.
         minimum_history = int(settings["data"].get("min_history_days", 120))
@@ -69,24 +74,37 @@ def run_experiments(panel: pd.DataFrame, settings: dict,
         if len(y_train.unique()) < 2:
             warnings.warn(f"Fold {fold}: single-class training target; skipped")
             continue
+        for ticker, threshold in thresholds.items():
+            threshold_rows.append({"fold": fold, "ticker": ticker,
+                                   "extreme_threshold": threshold})
         x_train, x_test = train[["ticker", *features]], test[["ticker", *features]]
         for model_name in settings["models"]:
             model = make_classifier(
                 model_name, features, seed=settings["project"]["seed"]
             )
             model.fit(x_train, y_train)
-            predictions = model.predict(x_test)
             has_proba = hasattr(model, "predict_proba")
             scores = (
                 model.predict_proba(x_test)[:, 1] if has_proba
                 else model.decision_function(x_test)
             )
+            cutoff = float(cfg.get("classification_threshold", 0.5))
+            predictions = (scores >= cutoff).astype(int) if has_proba else model.predict(x_test)
+            if details is not None:
+                audit = test[["date", "ticker", "next_abs_return"]].copy()
+                audit["threshold"] = audit["ticker"].map(thresholds)
+                audit["actual"] = y_test.to_numpy()
+                audit["prediction"] = predictions
+                audit["score"] = scores
+                audit["score_type"] = "probability estimate" if has_proba else "SVM decision score"
+                audit["fold"], audit["model"], audit["ablation"] = fold, model_name, ablation
+                prediction_frames.append(audit)
             stats = classifier_metrics(
                 y_test, predictions, scores, probabilities=has_proba
             )
             results.append({
                 "fold": fold,
-                "ablation": "market+finbert" if include_text else "market-only",
+                "ablation": ablation,
                 "model": model_name,
                 "train_last_date": str(train.date.max().date()),
                 "test_first_date": str(test.date.min().date()),
@@ -100,7 +118,7 @@ def run_experiments(panel: pd.DataFrame, settings: dict,
         pred_abs = np.maximum(0, regression.predict(x_test))
         results.append({
             "fold": fold,
-            "ablation": "market+finbert" if include_text else "market-only",
+            "ablation": ablation,
             "model": "linear_regression_abs_return",
             "train_last_date": str(train.date.max().date()),
             "test_first_date": str(test.date.min().date()),
@@ -112,4 +130,9 @@ def run_experiments(panel: pd.DataFrame, settings: dict,
         })
     if fold_count == 0:
         raise ValueError("Insufficient dates for configured walk-forward evaluation")
+    if not results:
+        raise ValueError("No eligible folds; check training history and date range")
+    if details is not None:
+        details["predictions"] = pd.concat(prediction_frames, ignore_index=True)
+        details["thresholds"] = pd.DataFrame(threshold_rows)
     return pd.DataFrame(results)

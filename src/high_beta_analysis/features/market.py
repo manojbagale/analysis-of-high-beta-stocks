@@ -26,8 +26,8 @@ def build_market_panel(raw_prices: pd.DataFrame, equities: list[str]) -> pd.Data
             benchmark[f"{prefix}_ret_1d"] = part.pct_change(fill_method=None)
     vix = prices[prices.ticker.eq("^VIX")].set_index("date")["close"]
     if not vix.empty:
-        benchmark["vix_level"] = vix
-        benchmark["vix_change_1d"] = vix.diff()
+        benchmark["vix_level"] = vix.shift(1)
+        benchmark["vix_change_1d"] = vix.diff().shift(1)
     btc = prices[prices.ticker.eq("BTC-USD")].set_index("date")["close"]
     if not btc.empty:
         # UTC daily BTC bars may close after U.S. equities: use prior BTC bar.
@@ -63,8 +63,18 @@ def build_market_panel(raw_prices: pd.DataFrame, equities: list[str]) -> pd.Data
         var = subset["spy_ret_1d"].rolling(60, min_periods=60).var().replace(0, np.nan)
         stocks.loc[indices, "beta_spy_60d"] = (cov / var).to_numpy()
 
-    stocks["next_return"] = stocks.groupby("ticker")["close"].shift(-1) / stocks["close"] - 1
+    # Compare the next observed ticker bar against the next SPY session.
+    # A missing ticker session must not turn a multi-day return into a one-day label.
+    spy_dates = prices.loc[prices.ticker.eq("SPY"), "date"].sort_values()
+    next_session = pd.Series(spy_dates.shift(-1).to_numpy(), index=spy_dates.to_numpy())
+    stocks["target_date"] = stocks.groupby("ticker")["date"].shift(-1)
+    expected = stocks["date"].map(next_session)
+    valid_target = stocks["target_date"].eq(expected) & expected.notna()
+    stocks["next_return"] = (
+        stocks.groupby("ticker")["close"].shift(-1) / stocks["close"] - 1
+    ).where(valid_target)
     stocks["next_abs_return"] = stocks["next_return"].abs()
+    stocks["target_date"] = stocks["target_date"].where(valid_target)
     stocks["prediction_cutoff_utc"] = (
         stocks["date"] + pd.Timedelta(hours=16)
     ).dt.tz_localize(
